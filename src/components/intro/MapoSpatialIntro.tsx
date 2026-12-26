@@ -22,7 +22,12 @@ export const MapoSpatialIntro: React.FC<MapoSpatialIntroProps> = ({ onComplete }
   const [soundEnabled, setSoundEnabled] = useState<boolean>(false);
   const [isSkipping, setIsSkipping] = useState<boolean>(false);
 
+  const scannerReadyRef = useRef<boolean>(false);
   const elapsedRef = useRef<number>(0);
+
+  const handleScannerReady = useCallback(() => {
+    scannerReadyRef.current = true;
+  }, []);
   const overlayRef = useRef<HTMLDivElement>(null);
   const progressBarRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef<IntroAudioController | null>(null);
@@ -138,6 +143,11 @@ export const MapoSpatialIntro: React.FC<MapoSpatialIntroProps> = ({ onComplete }
     const tick = (now: number) => {
       if (completedRef.current) return;
 
+      if (!scannerReadyRef.current) {
+        animId = requestAnimationFrame(tick);
+        return;
+      }
+
       if (startTimestamp === null) {
         startTimestamp = now;
       }
@@ -195,7 +205,11 @@ export const MapoSpatialIntro: React.FC<MapoSpatialIntroProps> = ({ onComplete }
       aria-label="Mapo Spatial LiDAR Brand Introduction"
     >
       {/* 3D WebGL LiDAR Sensor, Symmetrical Scanning Rays & Spatial Grid */}
-      <LidarScene3D elapsedRef={elapsedRef} isMobile={isMobile} />
+      <LidarScene3D
+        elapsedRef={elapsedRef}
+        isMobile={isMobile}
+        onReady={handleScannerReady}
+      />
 
       {/* Top-Right Discreet Controls: Sound Toggle & Skip Intro */}
       <div className="absolute top-5 right-5 sm:top-7 sm:right-8 z-30 flex items-center gap-2.5 font-mono text-[11px] tracking-wider uppercase">

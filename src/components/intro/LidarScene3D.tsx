@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
   INTRO_TIMING,
   clamp01,
@@ -12,15 +14,31 @@ import {
 interface LidarScene3DProps {
   elapsedRef: React.MutableRefObject<number>;
   isMobile: boolean;
+  onReady?: () => void;
 }
 
-export const LidarScene3D: React.FC<LidarScene3DProps> = ({ elapsedRef, isMobile }) => {
+export const LidarScene3D: React.FC<LidarScene3DProps> = ({
+  elapsedRef,
+  isMobile,
+  onReady,
+}) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [webglFailed, setWebglFailed] = useState(false);
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
+
+    let readyCalled = false;
+    const signalReady = () => {
+      if (!readyCalled) {
+        readyCalled = true;
+        onReady?.();
+      }
+    };
+
+    // Safety timeout so intro never stalls even on slow connections
+    const readyTimeout = window.setTimeout(signalReady, 1500);
 
     // WebGL capability check
     try {
@@ -29,25 +47,26 @@ export const LidarScene3D: React.FC<LidarScene3DProps> = ({ elapsedRef, isMobile
         testCanvas.getContext('webgl') || testCanvas.getContext('experimental-webgl');
       if (!gl) {
         setWebglFailed(true);
-        return;
+        signalReady();
+        return () => window.clearTimeout(readyTimeout);
       }
     } catch {
       setWebglFailed(true);
-      return;
+      signalReady();
+      return () => window.clearTimeout(readyTimeout);
     }
 
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
 
-    // Scene & Pure White Background
+    // Scene & Pure White Background (#FFFFFF)
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0xffffff);
-    scene.fog = new THREE.Fog(0xffffff, 26, 54);
+    scene.fog = new THREE.Fog(0xffffff, 28, 56);
 
-    // Camera framed symmetrically so top center holds the sensor and middle holds brand plane
-    const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
-    camera.position.set(0, 1.4, isMobile ? 26 : 21);
-    camera.lookAt(0, 0.4, 0);
+    const camera = new THREE.PerspectiveCamera(38, width / height, 0.1, 100);
+    camera.position.set(0, 1.35, isMobile ? 26.5 : 21.5);
+    camera.lookAt(0, 0.35, 0);
 
     let renderer: THREE.WebGLRenderer;
     try {
@@ -58,38 +77,51 @@ export const LidarScene3D: React.FC<LidarScene3DProps> = ({ elapsedRef, isMobile
       });
     } catch {
       setWebglFailed(true);
-      return;
+      signalReady();
+      return () => window.clearTimeout(readyTimeout);
     }
 
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, isMobile ? 1.5 : 2));
     renderer.setClearColor(0xffffff, 1);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.05;
+    renderer.toneMappingExposure = 1.08;
+    renderer.shadowMap.enabled = !isMobile;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     container.appendChild(renderer.domElement);
 
-    // Controlled Studio Lighting for Precision Metallic Industrial Instrument
-    const ambientLight = new THREE.AmbientLight(0xffffff, 1.55);
+    // Subtle Studio PBR Environment Map for realistic anodized metal & optical glass
+    const pmremGenerator = new THREE.PMREMGenerator(renderer);
+    const roomEnv = new RoomEnvironment();
+    const envRT = pmremGenerator.fromScene(roomEnv, 0.04);
+    scene.environment = envRT.texture;
+    scene.environmentIntensity = 0.42;
+    roomEnv.dispose();
+    pmremGenerator.dispose();
+
+    // Studio Lighting (Controlled dark charcoal contrast + crisp metallic rim)
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.42);
     scene.add(ambientLight);
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 2.2);
-    keyLight.position.set(8, 16, 12);
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.9);
+    keyLight.position.set(6, 14, 11);
     scene.add(keyLight);
 
-    const coolFillLight = new THREE.DirectionalLight(0xdceaff, 1.4);
-    coolFillLight.position.set(-10, 6, 10);
-    scene.add(coolFillLight);
+    const fillLight = new THREE.DirectionalLight(0xdceaff, 0.75);
+    fillLight.position.set(-9, 5, 7);
+    scene.add(fillLight);
 
-    const blueAccentLight = new THREE.PointLight(0x3478f6, 1.5, 16);
-    blueAccentLight.position.set(0, 5.5, 2.5);
-    scene.add(blueAccentLight);
+    const royalRimLight = new THREE.DirectionalLight(0x3478f6, 0.85);
+    royalRimLight.position.set(-4, -3, 9);
+    scene.add(royalRimLight);
 
-    // Track geometries & materials for clean disposal
+    // Resource trackers
     const geometries: THREE.BufferGeometry[] = [];
     const materials: THREE.Material[] = [];
+    const textures: THREE.Texture[] = [];
 
     const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
       geometries.push(g);
@@ -101,159 +133,155 @@ export const LidarScene3D: React.FC<LidarScene3DProps> = ({ elapsedRef, isMobile
     };
 
     // =========================================================================
-    // 1. PRECISION LiDAR SENSOR ASSEMBLY (Top Center)
+    // 1. REALISTIC FARO FOCUS TERRESTRIAL LASER SCANNER (Top Center)
     // =========================================================================
-    const sensorOriginY = isMobile ? 6.9 : 6.2;
-    const sensorGroup = new THREE.Group();
-    sensorGroup.position.set(0, sensorOriginY + 2.4, 0);
-    scene.add(sensorGroup);
+    const scannerBaseY = isMobile ? 6.75 : 6.05;
+    const scannerHolder = new THREE.Group();
+    scannerHolder.position.set(0, scannerBaseY + 1.9, 0);
+    scene.add(scannerHolder);
 
-    const brushedAlloyMat = trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xe8eef6,
-        metalness: 0.72,
-        roughness: 0.24,
-        transparent: true,
-        opacity: 0,
-      })
-    );
-
-    const machinedTitaniumMat = trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xc5d2e4,
-        metalness: 0.82,
-        roughness: 0.2,
-        transparent: true,
-        opacity: 0,
-      })
-    );
-
-    const royalTrimMat = trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x173a8a,
-        metalness: 0.45,
-        roughness: 0.3,
-        transparent: true,
-        opacity: 0,
-      })
-    );
-
-    const opticalWindowMat = trackMat(
-      new THREE.MeshPhysicalMaterial({
-        color: 0x0f255c,
-        metalness: 0.25,
-        roughness: 0.12,
-        clearcoat: 0.9,
-        clearcoatRoughness: 0.1,
-        transparent: true,
-        opacity: 0,
-      })
-    );
-
-    const emitterGlowMat = trackMat(
+    // Controlled subtle royal-blue optical aperture accent (located at mirror center)
+    const opticalPulseMat = trackMat(
       new THREE.MeshBasicMaterial({
         color: 0x3478f6,
         transparent: true,
         opacity: 0,
       })
     );
-
-    // Upper mounting cylinder & chamfered cap
-    const topCapGeo = trackGeo(new THREE.CylinderGeometry(0.95, 1.18, 0.28, 48));
-    const topCap = new THREE.Mesh(topCapGeo, machinedTitaniumMat);
-    topCap.position.y = 0.76;
-    sensorGroup.add(topCap);
-
-    // Main brushed alloy body + cooling fins
-    const bodyGeo = trackGeo(new THREE.CylinderGeometry(1.18, 1.18, 0.46, 48));
-    const bodyMesh = new THREE.Mesh(bodyGeo, brushedAlloyMat);
-    bodyMesh.position.y = 0.4;
-    sensorGroup.add(bodyMesh);
-
-    const finAngles = [0.54, 0.42, 0.3];
-    finAngles.forEach((fy) => {
-      const finGeo = trackGeo(new THREE.TorusGeometry(1.19, 0.018, 8, 64));
-      const fin = new THREE.Mesh(finGeo, machinedTitaniumMat);
-      fin.rotation.x = Math.PI / 2;
-      fin.position.y = fy;
-      sensorGroup.add(fin);
-    });
-
-    // Royal blue calibrated collar ring
-    const collarGeo = trackGeo(new THREE.CylinderGeometry(1.2, 1.2, 0.075, 48));
-    const collar = new THREE.Mesh(collarGeo, royalTrimMat);
-    collar.position.y = 0.15;
-    sensorGroup.add(collar);
-
-    // Optical glass drum (center scanning chamber)
-    const drumGeo = trackGeo(new THREE.CylinderGeometry(1.08, 1.08, 0.46, 48));
-    const drumMesh = new THREE.Mesh(drumGeo, opticalWindowMat);
-    drumMesh.position.y = -0.11;
-    sensorGroup.add(drumMesh);
-
-    // Rotating internal optical mirror prism inside the drum
-    const prismGroup = new THREE.Group();
-    prismGroup.position.y = -0.11;
-    const prismGeo = trackGeo(new THREE.BoxGeometry(0.56, 0.28, 0.14));
-    const prismMat = trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x8cb8ff,
-        metalness: 0.9,
-        roughness: 0.1,
-        transparent: true,
-        opacity: 0,
-      })
+    const opticalCore = new THREE.Mesh(
+      trackGeo(new THREE.SphereGeometry(0.065, 20, 14)),
+      opticalPulseMat
     );
-    const prismMesh = new THREE.Mesh(prismGeo, prismMat);
-    prismMesh.rotation.z = Math.PI / 6;
-    prismGroup.add(prismMesh);
-    sensorGroup.add(prismGroup);
+    scannerHolder.add(opticalCore);
 
-    // Thin electric-blue laser indicator band around optical drum
-    const indicatorRingGeo = trackGeo(new THREE.TorusGeometry(1.11, 0.022, 12, 64));
-    const indicatorRing = new THREE.Mesh(indicatorRingGeo, emitterGlowMat);
-    indicatorRing.rotation.x = Math.PI / 2;
-    indicatorRing.position.y = -0.11;
-    sensorGroup.add(indicatorRing);
-
-    // Lower emitter aperture housing & optical lens ring
-    const baseCapGeo = trackGeo(new THREE.CylinderGeometry(1.16, 0.72, 0.34, 48));
-    const baseCap = new THREE.Mesh(baseCapGeo, brushedAlloyMat);
-    baseCap.position.y = -0.5;
-    sensorGroup.add(baseCap);
-
-    const apertureGeo = trackGeo(new THREE.CylinderGeometry(0.36, 0.22, 0.1, 32));
-    const aperture = new THREE.Mesh(apertureGeo, royalTrimMat);
-    aperture.position.y = -0.68;
-    sensorGroup.add(aperture);
-
-    const emitterCoreGeo = trackGeo(new THREE.SphereGeometry(0.14, 24, 16));
-    const emitterCore = new THREE.Mesh(emitterCoreGeo, emitterGlowMat);
-    emitterCore.position.y = -0.73;
-    sensorGroup.add(emitterCore);
-
-    // Subtle wireframe engineering callout ring around the sensor
-    const calloutGeo = trackGeo(new THREE.RingGeometry(1.45, 1.47, 64));
-    const calloutMat = trackMat(
+    // Subtle mounting shadow-catcher contact ellipse beneath instrument head
+    const contactShadowGeo = trackGeo(new THREE.CircleGeometry(1.15, 48));
+    const contactShadowMat = trackMat(
       new THREE.MeshBasicMaterial({
-        color: 0x8cb8ff,
-        side: THREE.DoubleSide,
+        color: 0xdceaff,
         transparent: true,
         opacity: 0,
+        side: THREE.DoubleSide,
       })
     );
-    const calloutRing = new THREE.Mesh(calloutGeo, calloutMat);
-    calloutRing.rotation.x = Math.PI / 2;
-    calloutRing.position.y = -0.11;
-    sensorGroup.add(calloutRing);
+    const contactShadow = new THREE.Mesh(contactShadowGeo, contactShadowMat);
+    contactShadow.rotation.x = -Math.PI / 2;
+    contactShadow.position.y = -1.15;
+    scannerHolder.add(contactShadow);
+
+    const loadedMats: { mat: THREE.Material; baseOpacity: number }[] = [];
+    const mirrorLocalOffset = new THREE.Vector3(0, -0.15, 0);
+
+    let disposed = false;
+    const loader = new GLTFLoader();
+    loader.load(
+      '/assets/models/faro-focus-scanner.glb',
+      (gltf) => {
+        if (disposed) return;
+
+        const root = gltf.scene;
+
+        // Convert SketchUp Z-up orientation -> Three.js Y-up, with clean three-quarter hero angle
+        const orientGroup = new THREE.Group();
+        root.rotation.x = -Math.PI / 2;
+        orientGroup.add(root);
+        orientGroup.updateMatrixWorld(true);
+
+        // Compute world bounding box and scale to ~2.4 world units tall
+        const box = new THREE.Box3().setFromObject(orientGroup);
+        const size = new THREE.Vector3();
+        const center = new THREE.Vector3();
+        box.getSize(size);
+        box.getCenter(center);
+
+        const maxDim = Math.max(size.x, size.y, size.z) || 1;
+        const targetSize = isMobile ? 2.15 : 2.55;
+        const normScale = targetSize / maxDim;
+
+        orientGroup.scale.setScalar(normScale);
+        orientGroup.position.set(
+          -center.x * normScale,
+          -center.y * normScale,
+          -center.z * normScale
+        );
+
+        // Pitch scanner slightly forward & rotate slightly 3/4 so both dark housing,
+        // brushed metal U-bridge, screen & rotating central optical mirror read clearly!
+        const tiltWrapper = new THREE.Group();
+        tiltWrapper.rotation.set(0.18, -0.46, 0);
+        tiltWrapper.add(orientGroup);
+        scannerHolder.add(tiltWrapper);
+        tiltWrapper.updateMatrixWorld(true);
+
+        // Collect all meshes/materials cleanly for opacity fade + PBR polish
+        root.traverse((obj) => {
+          if ((obj as THREE.Mesh).isMesh) {
+            const mesh = obj as THREE.Mesh;
+            geometries.push(mesh.geometry);
+            const matList = Array.isArray(mesh.material)
+              ? mesh.material
+              : [mesh.material];
+
+            matList.forEach((m) => {
+              if (m instanceof THREE.MeshStandardMaterial) {
+                // Enhance matte charcoal housing vs brushed metallic aluminum U-bridge
+                if (m.name.includes('Pewter') || m.name.includes('Metal')) {
+                  m.color.setHex(0xcbd5e1);
+                  m.metalness = 0.82;
+                  m.roughness = 0.24;
+                } else if (m.name.includes('Obsidian') || m.name.includes('Shadow')) {
+                  m.color.setHex(0x161b24);
+                  m.roughness = 0.45;
+                  m.metalness = 0.22;
+                } else if (m.name.includes('Charcoal')) {
+                  m.color.setHex(0x232b38);
+                  m.roughness = 0.48;
+                  m.metalness = 0.18;
+                } else if (m.name.includes('Glass_Mirror')) {
+                  m.metalness = 0.96;
+                  m.roughness = 0.06;
+                }
+                if (m.map) textures.push(m.map);
+              }
+              const baseOpacity = m.opacity ?? 1;
+              m.transparent = true;
+              m.opacity = 0;
+              materials.push(m);
+              if (!loadedMats.some((entry) => entry.mat === m)) {
+                loadedMats.push({ mat: m, baseOpacity });
+              }
+            });
+          }
+        });
+
+        // Locate real optical Mirror sub-assembly so laser rays originate from its aperture!
+        const mirrorObj = root.getObjectByName('Mirror');
+        if (mirrorObj) {
+          const mBox = new THREE.Box3().setFromObject(mirrorObj);
+          const mWorld = new THREE.Vector3();
+          mBox.getCenter(mWorld);
+          scannerHolder.worldToLocal(mWorld);
+          mirrorLocalOffset.copy(mWorld);
+          opticalCore.position.copy(mirrorLocalOffset);
+        }
+
+        window.clearTimeout(readyTimeout);
+        signalReady();
+      },
+      undefined,
+      () => {
+        // Fallback signal if GLB fails to load cleanly
+        window.clearTimeout(readyTimeout);
+        signalReady();
+      }
+    );
 
     // =========================================================================
-    // 2. SYMMETRICAL DESCENDING LiDAR LASER RAYS & PHOTONS
+    // 2. REALISTIC TERRESTRIAL LASER RAYS & OPTICAL PHOTONS
     // =========================================================================
     const rayCount = isMobile ? 11 : 17;
-    const emitterWorldY = sensorOriginY - 0.74;
-    const targetPlaneY = -3.85;
-    const fanHalfWidth = isMobile ? 6.2 : 10.8;
+    const targetPlaneY = -3.9;
+    const fanHalfWidth = isMobile ? 6.2 : 10.6;
 
     interface RayUnit {
       line: THREE.Line;
@@ -271,15 +299,13 @@ export const LidarScene3D: React.FC<LidarScene3DProps> = ({ elapsedRef, isMobile
     const cTip = new THREE.Color(0x8cb8ff);
 
     for (let i = 0; i < rayCount; i++) {
-      const norm = rayCount <= 1 ? 0 : (i / (rayCount - 1)) * 2 - 1; // -1 .. +1
+      const norm = rayCount <= 1 ? 0 : (i / (rayCount - 1)) * 2 - 1;
       const targetX = norm * fanHalfWidth;
       const targetZ = Math.cos(norm * Math.PI * 0.5) * 1.4 - 0.7;
-      // Symmetrical speed variation (center rays slightly faster, outer staggered smoothly)
       const absNorm = Math.abs(norm);
-      const speedFactor = 1.12 - absNorm * 0.22 + (i % 2 === 0 ? 0.04 : -0.03);
-      const baseOpacity = 0.62 - absNorm * 0.26;
+      const speedFactor = 1.1 - absNorm * 0.2 + (i % 2 === 0 ? 0.035 : -0.025);
+      const baseOpacity = 0.76 - absNorm * 0.24;
 
-      // 3-vertex line (origin -> midpoint -> tip) for smooth blue gradient
       const positions = new Float32Array(9);
       const colors = new Float32Array([
         cTop.r, cTop.g, cTop.b,
@@ -312,7 +338,6 @@ export const LidarScene3D: React.FC<LidarScene3DProps> = ({ elapsedRef, isMobile
       });
     }
 
-    // Fine photons travelling along the descending rays
     const photonsPerRay = isMobile ? 2 : 3;
     const totalPhotons = rayCount * photonsPerRay;
     const photonPositions = new Float32Array(totalPhotons * 3);
@@ -322,7 +347,7 @@ export const LidarScene3D: React.FC<LidarScene3DProps> = ({ elapsedRef, isMobile
     const photonMat = trackMat(
       new THREE.PointsMaterial({
         color: 0x3478f6,
-        size: isMobile ? 0.13 : 0.11,
+        size: isMobile ? 0.12 : 0.1,
         transparent: true,
         opacity: 0,
         sizeAttenuation: true,
@@ -352,12 +377,11 @@ export const LidarScene3D: React.FC<LidarScene3DProps> = ({ elapsedRef, isMobile
         })
       );
       const wMesh = new THREE.LineLoop(wGeo, wMat);
-      wMesh.position.set(0, targetPlaneY + 0.25, 0);
+      wMesh.position.set(0, targetPlaneY + 0.2, 0);
       scene.add(wMesh);
       waves.push({ mesh: wMesh, mat: wMat, phaseOffset: w / waveCount });
     }
 
-    // Crisp architectural coordinate grid in lower spatial plane
     const gridGroup = new THREE.Group();
     gridGroup.position.set(0, targetPlaneY, 0);
     scene.add(gridGroup);
@@ -381,10 +405,8 @@ export const LidarScene3D: React.FC<LidarScene3DProps> = ({ elapsedRef, isMobile
         opacity: 0,
       })
     );
-    const gridLines = new THREE.LineSegments(gridGeo, gridMat);
-    gridGroup.add(gridLines);
+    gridGroup.add(new THREE.LineSegments(gridGeo, gridMat));
 
-    // Subtle elevation coordinate crosshairs on the grid
     const crossPts: number[] = [];
     for (let gx = -12; gx <= 12; gx += 4) {
       for (let gz = -8; gz <= 4; gz += 4) {
@@ -404,53 +426,50 @@ export const LidarScene3D: React.FC<LidarScene3DProps> = ({ elapsedRef, isMobile
     gridGroup.add(new THREE.LineSegments(crossGeo, crossMat));
 
     // =========================================================================
-    // RENDER & TIMELINE SYNC LOOP
+    // MASTER RENDER LOOP SYNCED TO TIMELINE
     // =========================================================================
     let animId = 0;
 
     const updateFromTimeline = () => {
       const t = elapsedRef.current;
 
-      // Phase progress helpers
       const sensorIn = easeOutExpo(
         rangeProgress(t, INTRO_TIMING.SENSOR_START, INTRO_TIMING.SENSOR_SETTLED)
       );
-      const indicatorIn = easeOutCubic(rangeProgress(t, 0.25, 0.68));
+      const indicatorIn = easeOutCubic(rangeProgress(t, 0.3, 0.7));
       const exitP = easeInOutCubic(
         rangeProgress(t, INTRO_TIMING.EXIT_START, INTRO_TIMING.TOTAL_DURATION)
       );
-
-      // Hold freeze flag (4.10s -> 4.50s): stop all major scanning movement
       const inHold = t >= INTRO_TIMING.HOLD_START && t < INTRO_TIMING.HOLD_END;
 
-      // 1. Sensor Materialisation & Exit Retraction
-      const sensorOpacity = clamp01(sensorIn) * (1 - exitP);
-      brushedAlloyMat.opacity = sensorOpacity;
-      machinedTitaniumMat.opacity = sensorOpacity;
-      royalTrimMat.opacity = sensorOpacity;
-      opticalWindowMat.opacity = sensorOpacity * 0.96;
-      prismMat.opacity = sensorOpacity * 0.85;
-      calloutMat.opacity = indicatorIn * 0.45 * (1 - exitP);
-
-      const glowIntensity = indicatorIn * (1 - exitP);
-      emitterGlowMat.opacity = inHold ? glowIntensity * 0.72 : glowIntensity;
-      blueAccentLight.intensity = glowIntensity * 1.6;
-
-      // Smooth vertical descent into position + subtle exit lift
-      const settleOffset = (1 - sensorIn) * 2.1;
-      const exitOffset = exitP * 1.8;
-      sensorGroup.position.y = sensorOriginY + settleOffset + exitOffset;
-      const sScale = 0.82 + sensorIn * 0.18;
-      sensorGroup.scale.setScalar(sScale);
-
-      // Internal optical mirror rotates smoothly during scanning, stops gently during 400ms hold
-      if (!inHold) {
-        const spinTime = t >= INTRO_TIMING.HOLD_END ? t - INTRO_TIMING.HOLD_DURATION : t;
-        prismGroup.rotation.y = spinTime * 3.8;
-        calloutRing.scale.setScalar(1 + Math.sin(spinTime * 2.4) * 0.03);
+      // 1. Update FARO Focus Scanner Materials & Position
+      const overallAlpha = clamp01(sensorIn) * (1 - exitP);
+      for (let i = 0; i < loadedMats.length; i++) {
+        const entry = loadedMats[i];
+        entry.mat.opacity = entry.baseOpacity * overallAlpha;
       }
 
-      // 2. Symmetrical Laser Rays (descend 0.7s -> 2.0s, subtle sweep 2.0s -> 4.1s, retract 4.5s -> 5.5s)
+      // Subtle contact glow & controlled blue laser aperture pulse
+      contactShadowMat.opacity = 0.28 * overallAlpha;
+      opticalPulseMat.opacity =
+        0.72 * indicatorIn * (1 - exitP) * (inHold ? 0.45 : 1);
+
+      const settleOffset = (1 - sensorIn) * 1.9;
+      const exitOffset = exitP * 1.6;
+      scannerHolder.position.y = scannerBaseY + settleOffset + exitOffset;
+      scannerHolder.scale.setScalar(0.86 + sensorIn * 0.14);
+
+      // Subtle horizontal yaw of calibrated scanner assembly during active scanning
+      if (!inHold) {
+        const activeT = t >= INTRO_TIMING.HOLD_END ? INTRO_TIMING.HOLD_START : t;
+        scannerHolder.rotation.y = Math.sin(activeT * 0.45) * 0.14;
+      }
+
+      // 2. Compute Exact Mirror Aperture Origin in World Coordinates
+      scannerHolder.updateMatrixWorld(true);
+      const apertureOrigin = mirrorLocalOffset.clone().applyMatrix4(scannerHolder.matrixWorld);
+
+      // 3. Update Descending Laser Rays & Travelling Photons
       const rayActiveP = rangeProgress(
         t,
         INTRO_TIMING.SCAN_RAYS_START,
@@ -459,10 +478,15 @@ export const LidarScene3D: React.FC<LidarScene3DProps> = ({ elapsedRef, isMobile
       const rayRetractP = easeInOutCubic(
         rangeProgress(t, INTRO_TIMING.EXIT_START, INTRO_TIMING.EXIT_START + 0.65)
       );
-      const holdFade = inHold ? 0.25 : t >= INTRO_TIMING.HOLD_END ? 0.25 * (1 - rayRetractP) : 1;
+      const holdFade = inHold ? 0.22 : t >= INTRO_TIMING.HOLD_END ? 0.22 * (1 - rayRetractP) : 1;
 
       const photonArr = photonGeo.attributes.position.array as Float32Array;
       let photonIdx = 0;
+
+      const reconstructP = easeInOutCubic(
+        rangeProgress(t, INTRO_TIMING.RECONSTRUCT_START, INTRO_TIMING.RECONSTRUCT_END)
+      );
+      const scanTargetY = targetPlaneY + reconstructP * 4.35;
 
       for (let i = 0; i < rays.length; i++) {
         const r = rays[i];
@@ -470,26 +494,16 @@ export const LidarScene3D: React.FC<LidarScene3DProps> = ({ elapsedRef, isMobile
         const rayExtend = rayDescend * (1 - rayRetractP);
 
         const posArr = r.line.geometry.attributes.position.array as Float32Array;
-        const originX = 0;
-        const originY = sensorGroup.position.y - 0.73;
-        const originZ = 0;
+        const endX = apertureOrigin.x + (r.targetX - apertureOrigin.x) * rayExtend;
+        const endY = apertureOrigin.y + (scanTargetY - apertureOrigin.y) * rayExtend;
+        const endZ = apertureOrigin.z + (r.targetZ - apertureOrigin.z) * rayExtend;
 
-        // During Scene 03, target scanning endpoint follows the horizontal rising scan plane subtly
-        const reconstructP = easeInOutCubic(
-          rangeProgress(t, INTRO_TIMING.RECONSTRUCT_START, INTRO_TIMING.RECONSTRUCT_END)
-        );
-        const scanTargetY = targetPlaneY + reconstructP * 4.4;
-
-        const endX = originX + (r.targetX - originX) * rayExtend;
-        const endY = originY + (scanTargetY - originY) * rayExtend;
-        const endZ = originZ + (r.targetZ - originZ) * rayExtend;
-
-        posArr[0] = originX;
-        posArr[1] = originY;
-        posArr[2] = originZ;
-        posArr[3] = (originX + endX) * 0.5;
-        posArr[4] = (originY + endY) * 0.5;
-        posArr[5] = (originZ + endZ) * 0.5;
+        posArr[0] = apertureOrigin.x;
+        posArr[1] = apertureOrigin.y;
+        posArr[2] = apertureOrigin.z;
+        posArr[3] = (apertureOrigin.x + endX) * 0.5;
+        posArr[4] = (apertureOrigin.y + endY) * 0.5;
+        posArr[5] = (apertureOrigin.z + endZ) * 0.5;
         posArr[6] = endX;
         posArr[7] = endY;
         posArr[8] = endZ;
@@ -498,24 +512,20 @@ export const LidarScene3D: React.FC<LidarScene3DProps> = ({ elapsedRef, isMobile
         r.mat.opacity =
           r.baseOpacity * clamp01(rayActiveP * 2.2) * (1 - rayRetractP) * holdFade;
 
-        // Update travelling photons along this ray
         for (let p = 0; p < photonsPerRay; p++) {
           const frozenTime = inHold ? INTRO_TIMING.HOLD_START : t;
-          const travel = (frozenTime * 0.9 + r.photonPhase + p / photonsPerRay) % 1;
-          const px = originX + (endX - originX) * travel;
-          const py = originY + (endY - originY) * travel;
-          const pz = originZ + (endZ - originZ) * travel;
-          photonArr[photonIdx * 3] = px;
-          photonArr[photonIdx * 3 + 1] = py;
-          photonArr[photonIdx * 3 + 2] = pz;
+          const travel = (frozenTime * 0.92 + r.photonPhase + p / photonsPerRay) % 1;
+          photonArr[photonIdx * 3] = apertureOrigin.x + (endX - apertureOrigin.x) * travel;
+          photonArr[photonIdx * 3 + 1] = apertureOrigin.y + (endY - apertureOrigin.y) * travel;
+          photonArr[photonIdx * 3 + 2] = apertureOrigin.z + (endZ - apertureOrigin.z) * travel;
           photonIdx++;
         }
       }
       photonGeo.attributes.position.needsUpdate = true;
       photonMat.opacity =
-        0.75 * clamp01(rayActiveP * 1.8) * (1 - rayRetractP) * (inHold ? 0.15 : 1);
+        0.78 * clamp01(rayActiveP * 1.8) * (1 - rayRetractP) * (inHold ? 0.14 : 1);
 
-      // 3. Concentric Scanning Waves (Scene 02 & 03, freeze/fade in hold, vanish in exit)
+      // 4. Concentric Scanning Waves & Architectural Grid
       const waveFadeIn = clamp01(rangeProgress(t, 0.9, 1.4));
       const waveFadeOut = 1 - clamp01(rangeProgress(t, 3.85, 4.12));
       waves.forEach((w) => {
@@ -523,26 +533,23 @@ export const LidarScene3D: React.FC<LidarScene3DProps> = ({ elapsedRef, isMobile
         const cycle = (frozenT * 0.55 + w.phaseOffset) % 1;
         const radius = 0.8 + cycle * (isMobile ? 7.5 : 12.5);
         w.mesh.scale.set(radius, 1, radius * 0.65);
-        w.mat.opacity =
-          (1 - cycle) * 0.35 * waveFadeIn * waveFadeOut * (1 - exitP);
+        w.mat.opacity = (1 - cycle) * 0.35 * waveFadeIn * waveFadeOut * (1 - exitP);
       });
 
-      // 4. Spatial Grid Materialisation & Subtlety During Hold / Exit
       const gridIn = easeOutCubic(rangeProgress(t, INTRO_TIMING.GRID_START, 2.15));
       const gridHoldDim = inHold
-        ? 0.45
+        ? 0.42
         : t >= INTRO_TIMING.HOLD_END
-        ? 0.45 * (1 - exitP)
+        ? 0.42 * (1 - exitP)
         : 1;
-      gridMat.opacity = 0.48 * gridIn * gridHoldDim;
-      crossMat.opacity = 0.38 * gridIn * gridHoldDim;
+      gridMat.opacity = 0.46 * gridIn * gridHoldDim;
+      crossMat.opacity = 0.36 * gridIn * gridHoldDim;
 
-      // Subtle camera settle for dimensional depth (frozen during 400ms hold)
       if (!inHold) {
         const camMotion = t >= INTRO_TIMING.HOLD_END ? INTRO_TIMING.HOLD_START : t;
-        camera.position.x = Math.sin(camMotion * 0.35) * 0.35 * (1 - exitP);
-        camera.position.y = 1.4 + (1 - sensorIn) * 0.4 - exitP * 0.3;
-        camera.lookAt(0, 0.4, 0);
+        camera.position.x = Math.sin(camMotion * 0.32) * 0.3 * (1 - exitP);
+        camera.position.y = 1.35 + (1 - sensorIn) * 0.35 - exitP * 0.25;
+        camera.lookAt(0, 0.35, 0);
       }
 
       renderer.render(scene, camera);
@@ -562,36 +569,28 @@ export const LidarScene3D: React.FC<LidarScene3DProps> = ({ elapsedRef, isMobile
     window.addEventListener('resize', handleResize);
 
     return () => {
+      disposed = true;
+      window.clearTimeout(readyTimeout);
       cancelAnimationFrame(animId);
       window.removeEventListener('resize', handleResize);
 
+      envRT.dispose();
       geometries.forEach((g) => g.dispose());
       materials.forEach((m) => m.dispose());
+      textures.forEach((tex) => tex.dispose());
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }
     };
-  }, [elapsedRef, isMobile]);
+  }, [elapsedRef, isMobile, onReady]);
 
   if (webglFailed) {
-    // Graceful non-WebGL SVG/CSS fallback preserving the white & royal-blue sensor visual
     return (
       <div
         className="absolute inset-0 pointer-events-none flex flex-col items-center justify-start pt-6 overflow-hidden bg-white"
         aria-hidden="true"
       >
-        <svg
-          viewBox="0 0 120 72"
-          className="w-24 h-14 text-[#173A8A] opacity-90 animate-fade-down"
-          fill="none"
-        >
-          <rect x="28" y="8" width="64" height="22" rx="4" fill="#E8EEF6" stroke="#173A8A" strokeWidth="1.5" />
-          <rect x="34" y="30" width="52" height="16" rx="2" fill="#0F255C" />
-          <line x1="32" y1="38" x2="88" y2="38" stroke="#3478F6" strokeWidth="2.2" />
-          <polygon points="44,46 76,46 66,60 54,60" fill="#C5D2E4" stroke="#173A8A" strokeWidth="1.2" />
-          <circle cx="60" cy="61" r="3.5" fill="#3478F6" />
-        </svg>
         <div className="w-[1px] h-48 bg-gradient-to-b from-[#173A8A] via-[#3478F6] to-transparent opacity-40" />
       </div>
     );
