@@ -1,8 +1,10 @@
-import React, { Suspense, useEffect } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { SpatialSceneProvider } from './context/SpatialSceneContext';
 import { Navbar } from './components/layout/Navbar';
 import { Footer } from './components/layout/Footer';
+import { MapoSpatialIntro } from './components/intro/MapoSpatialIntro';
+import { INTRO_SESSION_KEY } from './components/intro/introTimeline';
 import { HomePage } from './pages/HomePage';
 import { AboutPage } from './pages/AboutPage';
 import { ServiceDetailPage } from './pages/ServiceDetailPage';
@@ -38,10 +40,24 @@ const ScrollHandler: React.FC = () => {
 };
 
 export const App: React.FC = () => {
+  const [showIntro, setShowIntro] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    // Play once per session on homepage entry unless user prefers reduced motion
+    const isHome = window.location.pathname === '/';
+    const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!isHome || prefersReduced) return false;
+    try {
+      return sessionStorage.getItem(INTRO_SESSION_KEY) !== '1';
+    } catch {
+      return true;
+    }
+  });
+
   return (
     <SpatialSceneProvider>
       <BrowserRouter>
         <ScrollHandler />
+        {showIntro && <MapoSpatialIntro onComplete={() => setShowIntro(false)} />}
         <div className="min-h-screen bg-white text-navy font-sans selection:bg-gold selection:text-white relative flex flex-col">
           
           {/* Architectural Navigation */}
